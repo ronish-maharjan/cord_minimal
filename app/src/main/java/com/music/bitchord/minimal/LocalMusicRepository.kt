@@ -1,82 +1,99 @@
 package com.music.bitchord.minimal
 
-import android.content.ContentUris
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 data class LocalSong(
-    val id: Long,
+    val uri: Uri,
     val title: String,
     val artist: String,
-    val albumId: Long,
     val durationMs: Long,
 ) {
-    val contentUri: Uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-
-    val artworkUri: Uri? = if (albumId > 0L) {
-        ContentUris.withAppendedId(
-            Uri.parse("content://media/external/audio/albumart"),
-            albumId,
-        )
-    } else {
-        null
-    }
+    val key: String get() = uri.toString()
 
     fun toMediaItem(): MediaItem = MediaItem.Builder()
-        .setMediaId("local:$id")
-        .setUri(contentUri)
+        .setMediaId("local:$key")
+        .setUri(uri)
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)
                 .setArtist(artist)
-                .setArtworkUri(artworkUri)
                 .build(),
         )
         .build()
 }
 
 object LocalMusicRepository {
-    suspend fun scan(context: Context): List<LocalSong> = withContext(Dispatchers.IO) {
-        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DURATION,
-        )
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-        val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+    private val AUDIO_EXTENSIONS = listOf(
+        ".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".webm", ".wma",
+    )
 
-        val songs = ArrayList<LocalSong>()
-        context.contentResolver.query(collection, projection, selection, null, sortOrder)?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-            val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-            while (cursor.moveToNext()) {
-                val artist = cursor.getString(artistColumn)
-                    ?.takeIf { it.isNotBlank() && it != MediaStore.UNKNOWN_STRING }
-                    ?: "Unknown artist"
-                songs.add(
-                    LocalSong(
-                        id = cursor.getLong(idColumn),
-                        title = cursor.getString(titleColumn)
-                            ?.takeIf { it.isNotBlank() }
-                            ?: "Unknown title",
-                        artist = artist,
-                        albumId = cursor.getLong(albumColumn),
-                        durationMs = cursor.getLong(durationColumn),
-                    ),
-                )
+    suspend fun scanTree(context: Context, treeUri: Uri): List<LocalSong> =
+        withContext(Dispatchers.IO) {
+            val root = DocumentFile.fromTreeUri(context, treeUri)
+                ?: return@withContext emptyList()
+            val songs = ArrayList<LocalSong>()
+
+            fun visit(node: DocumentFile) {
+                if (!node.isDirectory) return
+                node.listFiles().forEach { child ->
+                    when {
+                        child.isDirectory -> visit(child)
+                        child.isFile && isAudio(child) -> songs.add(readSong(context, child))
+                    }
+                }
             }
+
+            visit(root)
+            songs.sortBy { it.title.lowercase() }
+            songs
         }
-        songs
+
+    private fun isAudio(file: DocumentFile): Boolean {
+        val mime = file.type
+        if (mime?.startsWith("audio/") == true) return true
+        val name = file.name?.lowercase() ?: return false
+        return AUDIO_EXTENSIONS.any { name.endsWith(it) }
+    }
+
+    private fun readSong(context: Context, file: DocumentFile): LocalSong {
+        val fallbackTitle = file.name
+            ?.substringBeforeLast('.')
+            ?.takeIf { it.isNotBlank() }
+            ?: "Unknown title"
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, file.uri)
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.takeIf { it.isNotBlank() }
+                ?: fallbackTitle
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.takeIf { it.isNotBlank() && it != "<unknown>" }
+                ?: "Unknown artist"
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?: 0L
+            LocalSong(
+                uri = file.uri,
+                title = title,
+                artist = artist,
+                durationMs = duration,
+            )
+        } catch (e: Exception) {
+            LocalSong(
+                uri = file.uri,
+                title = fallbackTitle,
+                artist = "Unknown artist",
+                durationMs = 0L,
+            )
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 }

@@ -20,6 +20,7 @@ import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import com.music.bitchord.data.innertube.StreamResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +54,7 @@ class MinimalDownloadService : Service() {
         }
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         val artist = intent.getStringExtra(EXTRA_ARTIST).orEmpty()
+        val downloadTree = intent.getStringExtra(EXTRA_DOWNLOAD_TREE)?.let(Uri::parse)
 
         val initial = buildNotification(title, artist, progress = null, done = false)
         if (Build.VERSION.SDK_INT >= 29) {
@@ -67,7 +69,7 @@ class MinimalDownloadService : Service() {
 
         scope.launch {
             try {
-                download(videoId, title, artist)
+                download(videoId, title, artist, downloadTree)
             } finally {
                 stopSelf(startId)
             }
@@ -82,7 +84,7 @@ class MinimalDownloadService : Service() {
         super.onDestroy()
     }
 
-    private suspend fun download(videoId: String, title: String, artist: String) {
+    private suspend fun download(videoId: String, title: String, artist: String, downloadTree: Uri?) {
         MinimalDownloads.update(videoId, MinimalDownloads.State.Downloading(null))
         try {
             val maxKbps = 320
@@ -96,8 +98,19 @@ class MinimalDownloadService : Service() {
             val mime = stream.downloadMimeType
             val fileName = sanitizeFileName("$title - $artist") + ".$extension"
 
-            if (Build.VERSION.SDK_INT >= 29) {
-                saveToMediaStore(
+            when {
+                downloadTree != null -> saveToTree(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    fileName = fileName,
+                    mime = mime,
+                    stream = stream,
+                    maxKbps = maxKbps,
+                    requireM4a = requireM4a,
+                    treeUri = downloadTree,
+                )
+                Build.VERSION.SDK_INT >= 29 -> saveToMediaStore(
                     videoId = videoId,
                     title = title,
                     artist = artist,
@@ -107,8 +120,7 @@ class MinimalDownloadService : Service() {
                     maxKbps = maxKbps,
                     requireM4a = requireM4a,
                 )
-            } else {
-                saveToLegacyStorage(
+                else -> saveToLegacyStorage(
                     videoId = videoId,
                     title = title,
                     artist = artist,
@@ -127,6 +139,50 @@ class MinimalDownloadService : Service() {
                 MinimalDownloads.State.Failed(e.message ?: "Download failed"),
             )
             notifyProgress(title, artist, progress = null, done = false, failed = true)
+        }
+    }
+
+    private suspend fun saveToTree(
+        videoId: String,
+        title: String,
+        artist: String,
+        fileName: String,
+        mime: String,
+        stream: StreamResolver.Stream,
+        maxKbps: Int,
+        requireM4a: Boolean,
+        treeUri: Uri,
+    ) {
+        val tree = DocumentFile.fromTreeUri(this, treeUri)
+            ?: throw IOException("Download folder is unavailable — choose it again in Settings")
+        tree.findFile(fileName)?.delete()
+        val document = tree.createFile(mime, fileName)
+            ?: throw IOException("Could not create $fileName in the chosen download folder")
+
+        try {
+            contentResolver.openOutputStream(document.uri)?.use { target ->
+                var lastUpdate = 0L
+                ReliableDownloader.fetch(
+                    videoId = videoId,
+                    stream = stream,
+                    maxKbps = maxKbps,
+                    requireM4a = requireM4a,
+                    sink = target,
+                ) { written, total ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUpdate >= 300L || written == total) {
+                        lastUpdate = now
+                        val progress = if (total > 0L) written.toFloat() / total else null
+                        updateProgress(videoId, title, artist, progress)
+                    }
+                }
+            } ?: throw IOException("Could not open download file")
+
+            MinimalDownloads.update(videoId, MinimalDownloads.State.Done(document.uri))
+            notifyProgress(title, artist, progress = 1f, done = true)
+        } catch (e: Exception) {
+            runCatching { document.delete() }
+            throw e
         }
     }
 
@@ -298,12 +354,20 @@ class MinimalDownloadService : Service() {
         const val EXTRA_VIDEO_ID = "video_id"
         const val EXTRA_TITLE = "title"
         const val EXTRA_ARTIST = "artist"
+        const val EXTRA_DOWNLOAD_TREE = "download_tree"
 
-        fun start(context: Context, videoId: String, title: String, artist: String) {
+        fun start(
+            context: Context,
+            videoId: String,
+            title: String,
+            artist: String,
+            downloadTree: Uri? = null,
+        ) {
             val intent = Intent(context, MinimalDownloadService::class.java).apply {
                 putExtra(EXTRA_VIDEO_ID, videoId)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_ARTIST, artist)
+                if (downloadTree != null) putExtra(EXTRA_DOWNLOAD_TREE, downloadTree.toString())
             }
             ContextCompat.startForegroundService(context, intent)
         }

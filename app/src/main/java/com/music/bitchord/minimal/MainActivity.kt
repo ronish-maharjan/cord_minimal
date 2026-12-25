@@ -3,6 +3,7 @@ package com.music.bitchord.minimal
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -13,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,10 +41,10 @@ import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,6 +53,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -66,12 +72,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -129,31 +137,21 @@ private fun MinimalApp() {
     val context = LocalContext.current
     val controller = rememberController()
     val scope = rememberCoroutineScope()
-    val downloads by MinimalDownloads.states.collectAsState()
-
-    var tab by rememberSaveable { mutableStateOf(0) }
+    val pagerState = rememberPagerState(pageCount = { 2 })
+    val currentPage = pagerState.currentPage
 
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
-        Manifest.permission.READ_MEDIA_AUDIO
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-    var hasAudioPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, audioPermission) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
-    }
-    var audioPermissionAsked by rememberSaveable { mutableStateOf(false) }
+    var localFolder by remember { mutableStateOf(MinimalSettings.localMusicTree(context)) }
+    var downloadFolder by remember { mutableStateOf(MinimalSettings.downloadTree(context)) }
     var localSongs by remember { mutableStateOf<List<LocalSong>>(emptyList()) }
     var localLoading by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
     var localQuery by rememberSaveable { mutableStateOf("") }
+    var localRescan by remember { mutableStateOf(0) }
     var pendingDownload by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
     var isPlaying by remember { mutableStateOf(false) }
@@ -163,16 +161,40 @@ private fun MinimalApp() {
     val progress = remember { PlaybackProgress() }
     var playerError by remember { mutableStateOf<String?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
 
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasAudioPermission = granted
-        if (!granted) localError = "Audio permission is needed to read local music"
+    val localFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            MinimalSettings.setLocalMusicTree(context, uri)
+            localFolder = uri
+        }
+    }
+
+    val downloadFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            MinimalSettings.setDownloadTree(context, uri)
+            downloadFolder = uri
+        }
     }
 
     val writePermissionLauncher = rememberLauncherForActivityResult(
@@ -181,7 +203,13 @@ private fun MinimalApp() {
         val pending = pendingDownload
         pendingDownload = null
         if (granted && pending != null) {
-            MinimalDownloadService.start(context, pending.first, pending.second, pending.third)
+            MinimalDownloadService.start(
+                context,
+                pending.first,
+                pending.second,
+                pending.third,
+                downloadFolder,
+            )
         }
     }
 
@@ -194,23 +222,24 @@ private fun MinimalApp() {
         }
     }
 
-    LaunchedEffect(tab) {
-        if (tab == 1 && !hasAudioPermission && !audioPermissionAsked) {
-            audioPermissionAsked = true
-            audioPermissionLauncher.launch(audioPermission)
+    LaunchedEffect(currentPage, localFolder, localRescan) {
+        if (currentPage != 1) return@LaunchedEffect
+        val folder = localFolder
+        if (folder == null) {
+            localSongs = emptyList()
+            localError = null
+            localLoading = false
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(tab, hasAudioPermission) {
-        if (tab != 1 || !hasAudioPermission) return@LaunchedEffect
         localLoading = true
         localError = null
         runCatching {
-            withContext(Dispatchers.IO) { LocalMusicRepository.scan(context) }
+            withContext(Dispatchers.IO) { LocalMusicRepository.scanTree(context, folder) }
         }.onSuccess {
             localSongs = it
         }.onFailure {
-            localError = it.message ?: "Could not scan local music"
+            localSongs = emptyList()
+            localError = it.message ?: "Could not scan local music folder"
         }
         localLoading = false
     }
@@ -249,8 +278,8 @@ private fun MinimalApp() {
         onDispose { c.removeListener(listener) }
     }
 
-    // The ticker writes into [PlaybackProgress] rather than into a state read by
-    // this composable, so only the mini player / now-playing screen recompose.
+    // Only the small player and player controls read this holder, so the
+    // search list and queue are not recomposed on every position tick.
     LaunchedEffect(controller, isPlaying) {
         while (true) {
             val c = controller
@@ -290,13 +319,14 @@ private fun MinimalApp() {
 
     fun startDownload(videoId: String, title: String, artist: String) {
         if (Build.VERSION.SDK_INT < 29 &&
+            downloadFolder == null &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             pendingDownload = Triple(videoId, title, artist)
             writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            MinimalDownloadService.start(context, videoId, title, artist)
+            MinimalDownloadService.start(context, videoId, title, artist, downloadFolder)
         }
     }
 
@@ -312,6 +342,41 @@ private fun MinimalApp() {
     val currentYoutubeId = current
         ?.takeIf { it.localConfiguration?.uri?.scheme == "bitchord" }
         ?.mediaId
+
+    if (showSettings) {
+        SettingsScreen(
+            localFolder = localFolder,
+            downloadFolder = downloadFolder,
+            onChooseLocal = { localFolderLauncher.launch(localFolder) },
+            onClearLocal = {
+                localFolder?.let { uri ->
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+                MinimalSettings.setLocalMusicTree(context, null)
+                localFolder = null
+            },
+            onChooseDownload = { downloadFolderLauncher.launch(downloadFolder) },
+            onClearDownload = {
+                downloadFolder?.let { uri ->
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
+                }
+                MinimalSettings.setDownloadTree(context, null)
+                downloadFolder = null
+            },
+            onBack = { showSettings = false },
+        )
+        return
+    }
 
     if (showNowPlaying) {
         BackHandler { showNowPlaying = false }
@@ -363,175 +428,58 @@ private fun MinimalApp() {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 4.dp, end = 4.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                FilterChip(
-                    selected = tab == 0,
-                    onClick = { tab = 0 },
-                    label = { Text("YouTube") },
-                )
-                FilterChip(
-                    selected = tab == 1,
-                    onClick = { tab = 1 },
-                    label = { Text("Local") },
-                )
+                TabRow(
+                    selectedTabIndex = currentPage,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Tab(
+                        selected = currentPage == 0,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                        text = { Text("YouTube") },
+                    )
+                    Tab(
+                        selected = currentPage == 1,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        text = { Text("Local") },
+                    )
+                }
+                IconButton(onClick = { showSettings = true }) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                }
             }
 
-            if (tab == 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = { Text("Search YouTube Music") },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { search() }),
-                    )
-                    IconButton(onClick = { search() }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search")
-                    }
-                }
-
-                if (loading) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                error?.let {
-                    Text(
-                        text = it,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    itemsIndexed(results, key = { _, song -> song.videoId }) { index, song ->
-                        TrackRow(
-                            title = song.title,
-                            artist = song.artist,
-                            artwork = song.thumbnailUrl,
-                            durationText = song.durationText,
-                            onClick = {
-                                play(results.map { it.toMediaItem() }, index)
-                            },
-                            trailing = {
-                                DownloadButton(
-                                    state = downloads[song.videoId],
-                                    onClick = {
-                                        startDownload(song.videoId, song.title, song.artist)
-                                    },
-                                )
-                            },
-                        )
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = localQuery,
-                        onValueChange = { localQuery = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = { Text("Filter local music") },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    )
-                    TextButton(
-                        onClick = {
-                            if (!hasAudioPermission) {
-                                audioPermissionLauncher.launch(audioPermission)
-                            } else {
-                                scope.launch {
-                                    localLoading = true
-                                    localError = null
-                                    runCatching {
-                                        withContext(Dispatchers.IO) {
-                                            LocalMusicRepository.scan(context)
-                                        }
-                                    }.onSuccess {
-                                        localSongs = it
-                                    }.onFailure {
-                                        localError = it.message ?: "Could not scan local music"
-                                    }
-                                    localLoading = false
-                                }
-                            }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f),
+            ) { page ->
+                if (page == 0) {
+                    YouTubePage(
+                        query = query,
+                        onQueryChange = { query = it },
+                        results = results,
+                        loading = loading,
+                        error = error,
+                        onSearch = { search() },
+                        onPlay = { list, index -> play(list.map { it.toMediaItem() }, index) },
+                        onDownload = { song ->
+                            startDownload(song.videoId, song.title, song.artist)
                         },
-                    ) {
-                        Text("Rescan")
-                    }
-                }
-
-                if (localLoading) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                localError?.let {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text(
-                            text = it,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        if (!hasAudioPermission) {
-                            TextButton(
-                                onClick = { audioPermissionLauncher.launch(audioPermission) },
-                            ) {
-                                Text("Allow audio access")
-                            }
-                        }
-                    }
-                }
-
-                val filtered = if (localQuery.isBlank()) {
-                    localSongs
+                    )
                 } else {
-                    localSongs.filter {
-                        it.title.contains(localQuery, ignoreCase = true) ||
-                            it.artist.contains(localQuery, ignoreCase = true)
-                    }
-                }
-
-                if (filtered.isEmpty() && !localLoading && localError == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (hasAudioPermission) {
-                                "No local music found"
-                            } else {
-                                "Grant audio access to list local music"
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    LazyColumn(modifier = Modifier.weight(1f)) {
-                        itemsIndexed(filtered, key = { _, song -> song.id }) { index, song ->
-                            TrackRow(
-                                title = song.title,
-                                artist = song.artist,
-                                artwork = song.artworkUri,
-                                durationText = formatTime(song.durationMs),
-                                onClick = {
-                                    play(filtered.map { it.toMediaItem() }, index)
-                                },
-                            )
-                        }
-                    }
+                    LocalPage(
+                        localFolder = localFolder,
+                        localSongs = localSongs,
+                        localLoading = localLoading,
+                        localError = localError,
+                        localQuery = localQuery,
+                        onLocalQueryChange = { localQuery = it },
+                        onRescan = { localRescan++ },
+                        onOpenSettings = { showSettings = true },
+                        onPlay = { list, index -> play(list.map { it.toMediaItem() }, index) },
+                    )
                 }
             }
 
@@ -560,6 +508,173 @@ private fun MinimalApp() {
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubePage(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    results: List<Song>,
+    loading: Boolean,
+    error: String?,
+    onSearch: () -> Unit,
+    onPlay: (List<Song>, Int) -> Unit,
+    onDownload: (Song) -> Unit,
+) {
+    val downloads by MinimalDownloads.states.collectAsState()
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("Search YouTube Music") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+            )
+            IconButton(onClick = onSearch) {
+                Icon(Icons.Rounded.Search, contentDescription = "Search")
+            }
+        }
+
+        if (loading) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        error?.let {
+            Text(
+                text = it,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            itemsIndexed(results, key = { _, song -> song.videoId }) { index, song ->
+                TrackRow(
+                    title = song.title,
+                    artist = song.artist,
+                    artwork = song.thumbnailUrl,
+                    durationText = song.durationText,
+                    onClick = { onPlay(results, index) },
+                    trailing = {
+                        DownloadButton(
+                            state = downloads[song.videoId],
+                            onClick = { onDownload(song) },
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalPage(
+    localFolder: Uri?,
+    localSongs: List<LocalSong>,
+    localLoading: Boolean,
+    localError: String?,
+    localQuery: String,
+    onLocalQueryChange: (String) -> Unit,
+    onRescan: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPlay: (List<LocalSong>, Int) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (localFolder == null) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No local music folder selected")
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Choose a folder in Settings to scan only that folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = onOpenSettings) {
+                        Text("Open Settings")
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = localQuery,
+                    onValueChange = onLocalQueryChange,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("Filter local music") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                )
+                TextButton(onClick = onRescan) {
+                    Text("Rescan")
+                }
+            }
+
+            if (localLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            localError?.let {
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+
+            val filtered = if (localQuery.isBlank()) {
+                localSongs
+            } else {
+                localSongs.filter {
+                    it.title.contains(localQuery, ignoreCase = true) ||
+                        it.artist.contains(localQuery, ignoreCase = true)
+                }
+            }
+
+            if (filtered.isEmpty() && !localLoading && localError == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "No local music found in this folder",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    itemsIndexed(filtered, key = { _, song -> song.key }) { index, song ->
+                        TrackRow(
+                            title = song.title,
+                            artist = song.artist,
+                            artwork = null,
+                            durationText = if (song.durationMs > 0L) formatTime(song.durationMs) else null,
+                            onClick = { onPlay(filtered, index) },
+                        )
+                    }
+                }
             }
         }
     }
@@ -673,7 +788,17 @@ private fun MiniPlayer(
 ) {
     val downloads by MinimalDownloads.states.collectAsState()
     val downloadState = downloadVideoId?.let { downloads[it] }
-    Surface(tonalElevation = 3.dp) {
+    Surface(
+        tonalElevation = 3.dp,
+        modifier = Modifier.pointerInput(Unit) {
+            var total = 0f
+            detectVerticalDragGestures(
+                onDragStart = { total = 0f },
+                onVerticalDrag = { _, dragAmount -> total += dragAmount },
+                onDragEnd = { if (total < -80f) onOpen() },
+            )
+        },
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -695,12 +820,12 @@ private fun MiniPlayer(
                     .padding(horizontal = 12.dp),
             ) {
                 Text(
-                    text = item.mediaMetadata.title?.toString().orEmpty(),
+                    text = item.displayTitle(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = item.mediaMetadata.artist?.toString().orEmpty(),
+                    text = item.displayArtist(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
@@ -744,11 +869,9 @@ private fun NowPlayingScreen(
     onSelectQueue: (Int) -> Unit,
     onDownload: (() -> Unit)?,
 ) {
-    var dragValue by remember(item?.mediaId) { mutableStateOf<Float?>(null) }
     val downloads by MinimalDownloads.states.collectAsState()
     val downloadState = downloadVideoId?.let { downloads[it] }
-    val positionMs = progress.positionMs
-    val durationMs = progress.durationMs
+    val nextTitle = queue.getOrNull(queueIndex + 1)?.displayTitle()
 
     Column(
         modifier = Modifier
@@ -757,54 +880,160 @@ private fun NowPlayingScreen(
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    var total = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { total = 0f },
+                        onVerticalDrag = { _, dragAmount -> total += dragAmount },
+                        onDragEnd = { if (total > 80f) onBack() },
+                    )
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    "Now Playing",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onDownload != null) {
+                    DownloadButton(state = downloadState, onClick = onDownload)
+                }
             }
-            Text(
-                "Now Playing",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
+
+            Spacer(Modifier.height(12.dp))
+
+            AsyncImage(
+                model = item?.mediaMetadata?.artworkUri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(200.dp)
+                    .clip(RoundedCornerShape(16.dp)),
             )
-            if (onDownload != null) {
-                DownloadButton(state = downloadState, onClick = onDownload)
+
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = item?.displayTitle().orEmpty(),
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = item?.displayArtist().orEmpty(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (nextTitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Next: $nextTitle",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
 
-        AsyncImage(
-            model = item?.mediaMetadata?.artworkUri,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(200.dp)
-                .clip(RoundedCornerShape(16.dp)),
+        PlayerControls(
+            itemKey = item?.mediaId,
+            progress = progress,
+            isPlaying = isPlaying,
+            onPrevious = onPrevious,
+            onToggle = onToggle,
+            onNext = onNext,
+            onSeek = onSeek,
         )
 
-        Spacer(Modifier.height(16.dp))
+        error?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
 
-        Text(
-            text = item?.mediaMetadata?.title?.toString().orEmpty(),
-            style = MaterialTheme.typography.headlineSmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = item?.mediaMetadata?.artist?.toString().orEmpty(),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (queue.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Up next",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${queueIndex + 1} / ${queue.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                itemsIndexed(queue, key = { index, queued -> "${queued.mediaId}:$index" }) { index, queued ->
+                    TrackRow(
+                        title = queued.displayTitle(),
+                        artist = queued.displayArtist(),
+                        artwork = queued.mediaMetadata.artworkUri,
+                        durationText = null,
+                        onClick = { onSelectQueue(index) },
+                        trailing = {
+                            if (index == queueIndex) {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = "Now playing",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
 
-        Spacer(Modifier.height(12.dp))
+@Composable
+private fun PlayerControls(
+    itemKey: String?,
+    progress: PlaybackProgress,
+    isPlaying: Boolean,
+    onPrevious: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    var dragValue by remember(itemKey) { mutableStateOf<Float?>(null) }
+    val positionMs = progress.positionMs
+    val durationMs = progress.durationMs
+    val max = durationMs.coerceAtLeast(1L).toFloat()
+    val shown = dragValue ?: positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L)).toFloat()
 
-        val max = durationMs.coerceAtLeast(1L).toFloat()
-        val shown = dragValue ?: positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L)).toFloat()
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Slider(
             value = shown.coerceIn(0f, max),
             onValueChange = { dragValue = it },
@@ -843,59 +1072,113 @@ private fun NowPlayingScreen(
                 Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
             }
         }
+    }
+}
 
-        error?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
+@Composable
+private fun SettingsScreen(
+    localFolder: Uri?,
+    downloadFolder: Uri?,
+    onChooseLocal: () -> Unit,
+    onClearLocal: () -> Unit,
+    onChooseDownload: () -> Unit,
+    onClearDownload: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    BackHandler(onBack = onBack)
+    val localLabel = remember(localFolder) { folderLabel(context, localFolder) }
+    val downloadLabel = remember(downloadFolder) { folderLabel(context, downloadFolder) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+            .padding(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+            }
+            Text("Settings", style = MaterialTheme.typography.titleLarge)
         }
 
-        if (queue.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(20.dp))
+
+        FolderSetting(
+            title = "Local music folder",
+            description = "Only this folder is scanned for local music.",
+            label = localLabel,
+            onChoose = onChooseLocal,
+            onClear = if (localFolder != null) onClearLocal else null,
+        )
+
+        Spacer(Modifier.height(24.dp))
+
+        FolderSetting(
+            title = "Download folder",
+            description = "Downloaded tracks are saved here. If not selected, Music/BitChord is used.",
+            label = downloadLabel,
+            onChoose = onChooseDownload,
+            onClear = if (downloadFolder != null) onClearDownload else null,
+        )
+    }
+}
+
+@Composable
+private fun FolderSetting(
+    title: String,
+    description: String,
+    label: String,
+    onChoose: () -> Unit,
+    onClear: (() -> Unit)?,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            tonalElevation = 2.dp,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Up next",
-                    style = MaterialTheme.typography.titleSmall,
+                    text = label,
                     modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "${queueIndex + 1} / ${queue.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-                itemsIndexed(queue, key = { index, queued -> "${queued.mediaId}:$index" }) { index, queued ->
-                    TrackRow(
-                        title = queued.mediaMetadata.title?.toString().orEmpty(),
-                        artist = queued.mediaMetadata.artist?.toString().orEmpty(),
-                        artwork = queued.mediaMetadata.artworkUri,
-                        durationText = null,
-                        onClick = { onSelectQueue(index) },
-                        trailing = {
-                            if (index == queueIndex) {
-                                Icon(
-                                    Icons.Rounded.PlayArrow,
-                                    contentDescription = "Now playing",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        },
-                    )
+                TextButton(onClick = onChoose) {
+                    Text("Choose")
                 }
             }
         }
+        if (onClear != null) {
+            TextButton(onClick = onClear) {
+                Text("Clear")
+            }
+        }
     }
+}
+
+private fun folderLabel(context: Context, uri: Uri?): String {
+    if (uri == null) return "Not selected"
+    val name = runCatching { DocumentFile.fromTreeUri(context, uri)?.name }.getOrNull()
+    return name?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "Selected folder"
 }
 
 private class PlaybackProgress {
@@ -905,6 +1188,12 @@ private class PlaybackProgress {
 
 private fun snapshotQueue(controller: MediaController): List<MediaItem> =
     (0 until controller.mediaItemCount).mapNotNull { controller.getMediaItemAt(it) }
+
+private fun MediaItem.displayTitle(): String =
+    mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: mediaId
+
+private fun MediaItem.displayArtist(): String =
+    mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }.orEmpty()
 
 private fun Song.toMediaItem(): MediaItem = MediaItem.Builder()
     .setMediaId(videoId)
