@@ -30,12 +30,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Pause
@@ -524,25 +526,46 @@ private fun YouTubePage(
     onPlay: (List<Song>, Int) -> Unit,
     onDownload: (Song) -> Unit,
 ) {
-    val downloads by MinimalDownloads.states.collectAsState()
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("Search YouTube Music") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-            )
-            IconButton(onClick = onSearch) {
-                Icon(Icons.Rounded.Search, contentDescription = "Search")
+        if (searchOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("Search YouTube Music") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                )
+                IconButton(onClick = onSearch) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Search")
+                }
+                IconButton(onClick = { searchOpen = false }) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close search")
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    tonalElevation = 3.dp,
+                ) {
+                    IconButton(onClick = { searchOpen = true }) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search")
+                    }
+                }
             }
         }
 
@@ -567,8 +590,8 @@ private fun YouTubePage(
                     durationText = song.durationText,
                     onClick = { onPlay(results, index) },
                     trailing = {
-                        DownloadButton(
-                            state = downloads[song.videoId],
+                        DownloadButtonFor(
+                            videoId = song.videoId,
                             onClick = { onDownload(song) },
                         )
                     },
@@ -714,12 +737,14 @@ private fun TrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = artist,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         durationText?.let {
@@ -776,6 +801,15 @@ private fun DownloadButton(
 }
 
 @Composable
+private fun DownloadButtonFor(
+    videoId: String,
+    onClick: () -> Unit,
+) {
+    val downloads by MinimalDownloads.states.collectAsState()
+    DownloadButton(state = downloads[videoId], onClick = onClick)
+}
+
+@Composable
 private fun MiniPlayer(
     item: MediaItem,
     isPlaying: Boolean,
@@ -786,8 +820,6 @@ private fun MiniPlayer(
     onNext: () -> Unit,
     onDownload: (() -> Unit)?,
 ) {
-    val downloads by MinimalDownloads.states.collectAsState()
-    val downloadState = downloadVideoId?.let { downloads[it] }
     Surface(
         tonalElevation = 3.dp,
         modifier = Modifier.pointerInput(Unit) {
@@ -823,21 +855,19 @@ private fun MiniPlayer(
                     text = item.displayTitle(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     text = item.displayArtist(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = "${formatTime(progress.positionMs)} / ${formatTime(progress.durationMs)}",
-                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                MiniProgressText(progress)
             }
-            if (onDownload != null) {
-                DownloadButton(state = downloadState, onClick = onDownload)
+            if (downloadVideoId != null && onDownload != null) {
+                DownloadButtonFor(videoId = downloadVideoId, onClick = onDownload)
             }
             IconButton(onClick = onToggle) {
                 Icon(
@@ -850,6 +880,15 @@ private fun MiniPlayer(
             }
         }
     }
+}
+
+@Composable
+private fun MiniProgressText(progress: PlaybackProgress) {
+    Text(
+        text = "${formatTime(progress.positionMs)} / ${formatTime(progress.durationMs)}",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -869,145 +908,146 @@ private fun NowPlayingScreen(
     onSelectQueue: (Int) -> Unit,
     onDownload: (() -> Unit)?,
 ) {
-    val downloads by MinimalDownloads.states.collectAsState()
-    val downloadState = downloadVideoId?.let { downloads[it] }
     val nextTitle = queue.getOrNull(queueIndex + 1)?.displayTitle()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .systemBarsPadding()
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    var total = 0f
-                    detectVerticalDragGestures(
-                        onDragStart = { total = 0f },
-                        onVerticalDrag = { _, dragAmount -> total += dragAmount },
-                        onDragEnd = { if (total > 80f) onBack() },
-                    )
-                },
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
-                }
-                Text(
-                    "Now Playing",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                if (onDownload != null) {
-                    DownloadButton(state = downloadState, onClick = onDownload)
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            AsyncImage(
-                model = item?.mediaMetadata?.artworkUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            Column(
                 modifier = Modifier
-                    .size(200.dp)
-                    .clip(RoundedCornerShape(16.dp)),
-            )
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onVerticalDrag = { _, dragAmount -> total += dragAmount },
+                            onDragEnd = { if (total > 80f) onBack() },
+                        )
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                    Text(
+                        "Now Playing",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
 
-            Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(12.dp))
 
-            Text(
-                text = item?.displayTitle().orEmpty(),
-                style = MaterialTheme.typography.headlineSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = item?.displayArtist().orEmpty(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (nextTitle != null) {
-                Spacer(Modifier.height(2.dp))
+                AsyncImage(
+                    model = item?.mediaMetadata?.artworkUri,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(200.dp)
+                        .clip(RoundedCornerShape(16.dp)),
+                )
+
+                Spacer(Modifier.height(12.dp))
+
                 Text(
-                    text = "Next: $nextTitle",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = item?.displayTitle().orEmpty(),
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = item?.displayArtist().orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        PlayerControls(
-            itemKey = item?.mediaId,
-            progress = progress,
-            isPlaying = isPlaying,
-            onPrevious = onPrevious,
-            onToggle = onToggle,
-            onNext = onNext,
-            onSeek = onSeek,
-        )
-
-        error?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-
-        if (queue.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Up next",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${queueIndex + 1} / ${queue.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-                itemsIndexed(queue, key = { index, queued -> "${queued.mediaId}:$index" }) { index, queued ->
-                    TrackRow(
-                        title = queued.displayTitle(),
-                        artist = queued.displayArtist(),
-                        artwork = queued.mediaMetadata.artworkUri,
-                        durationText = null,
-                        onClick = { onSelectQueue(index) },
-                        trailing = {
-                            if (index == queueIndex) {
-                                Icon(
-                                    Icons.Rounded.PlayArrow,
-                                    contentDescription = "Now playing",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        },
+                if (nextTitle != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Next: $nextTitle",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            PlayerControls(
+                itemKey = item?.mediaId,
+                progress = progress,
+                isPlaying = isPlaying,
+                downloadVideoId = downloadVideoId,
+                onDownload = onDownload,
+                onPrevious = onPrevious,
+                onToggle = onToggle,
+                onNext = onNext,
+                onSeek = onSeek,
+            )
+
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            if (queue.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Up next",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${queueIndex + 1} / ${queue.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    itemsIndexed(queue, key = { index, queued -> "${queued.mediaId}:$index" }) { index, queued ->
+                        TrackRow(
+                            title = queued.displayTitle(),
+                            artist = queued.displayArtist(),
+                            artwork = queued.mediaMetadata.artworkUri,
+                            durationText = null,
+                            onClick = { onSelectQueue(index) },
+                            trailing = {
+                                if (index == queueIndex) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = "Now playing",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1019,44 +1059,28 @@ private fun PlayerControls(
     itemKey: String?,
     progress: PlaybackProgress,
     isPlaying: Boolean,
+    downloadVideoId: String?,
+    onDownload: (() -> Unit)?,
     onPrevious: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
 ) {
-    var dragValue by remember(itemKey) { mutableStateOf<Float?>(null) }
-    val positionMs = progress.positionMs
-    val durationMs = progress.durationMs
-    val max = durationMs.coerceAtLeast(1L).toFloat()
-    val shown = dragValue ?: positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L)).toFloat()
-
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Slider(
-            value = shown.coerceIn(0f, max),
-            onValueChange = { dragValue = it },
-            valueRange = 0f..max,
-            onValueChangeFinished = {
-                dragValue?.let { onSeek(it.toLong()) }
-                dragValue = null
-            },
-            modifier = Modifier.fillMaxWidth(),
+        SeekSection(
+            itemKey = itemKey,
+            progress = progress,
+            onSeek = onSeek,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(formatTime(shown.toLong()), style = MaterialTheme.typography.labelSmall)
-            Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall)
-        }
 
         Spacer(Modifier.height(8.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             IconButton(onClick = onPrevious) {
                 Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
@@ -1071,7 +1095,43 @@ private fun PlayerControls(
             IconButton(onClick = onNext) {
                 Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
             }
+            if (downloadVideoId != null && onDownload != null) {
+                DownloadButtonFor(videoId = downloadVideoId, onClick = onDownload)
+            }
         }
+    }
+}
+
+@Composable
+private fun SeekSection(
+    itemKey: String?,
+    progress: PlaybackProgress,
+    onSeek: (Long) -> Unit,
+) {
+    var dragValue by remember(itemKey) { mutableStateOf<Float?>(null) }
+    val positionMs = progress.positionMs
+    val durationMs = progress.durationMs
+    val max = durationMs.coerceAtLeast(1L).toFloat()
+    val shown = dragValue ?: positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L)).toFloat()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(formatTime(shown.toLong()), style = MaterialTheme.typography.labelSmall)
+            Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall)
+        }
+        Slider(
+            value = shown.coerceIn(0f, max),
+            onValueChange = { dragValue = it },
+            valueRange = 0f..max,
+            onValueChangeFinished = {
+                dragValue?.let { onSeek(it.toLong()) }
+                dragValue = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -1090,41 +1150,43 @@ private fun SettingsScreen(
     val localLabel = remember(localFolder) { folderLabel(context, localFolder) }
     val downloadLabel = remember(downloadFolder) { folderLabel(context, downloadFolder) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .systemBarsPadding()
-            .padding(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+    Surface(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(16.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text("Settings", style = MaterialTheme.typography.titleLarge)
             }
-            Text("Settings", style = MaterialTheme.typography.titleLarge)
+
+            Spacer(Modifier.height(20.dp))
+
+            FolderSetting(
+                title = "Local music folder",
+                description = "Only this folder is scanned for local music.",
+                label = localLabel,
+                onChoose = onChooseLocal,
+                onClear = if (localFolder != null) onClearLocal else null,
+            )
+
+            Spacer(Modifier.height(24.dp))
+
+            FolderSetting(
+                title = "Download folder",
+                description = "Downloaded tracks are saved here. If not selected, Music/BitChord is used.",
+                label = downloadLabel,
+                onChoose = onChooseDownload,
+                onClear = if (downloadFolder != null) onClearDownload else null,
+            )
         }
-
-        Spacer(Modifier.height(20.dp))
-
-        FolderSetting(
-            title = "Local music folder",
-            description = "Only this folder is scanned for local music.",
-            label = localLabel,
-            onChoose = onChooseLocal,
-            onClear = if (localFolder != null) onClearLocal else null,
-        )
-
-        Spacer(Modifier.height(24.dp))
-
-        FolderSetting(
-            title = "Download folder",
-            description = "Downloaded tracks are saved here. If not selected, Music/BitChord is used.",
-            label = downloadLabel,
-            onChoose = onChooseDownload,
-            onClear = if (downloadFolder != null) onClearDownload else null,
-        )
     }
 }
 
