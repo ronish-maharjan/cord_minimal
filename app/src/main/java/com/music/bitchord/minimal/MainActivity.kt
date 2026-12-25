@@ -33,6 +33,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -53,7 +54,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -76,9 +76,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -535,33 +539,30 @@ private fun YouTubePage(
     onDownload: (Song) -> Unit,
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = searchOpen) { searchOpen = false }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    fun closeSearch() {
+        focusManager.clearFocus()
+        searchOpen = false
+    }
+
+    BackHandler(enabled = searchOpen) { closeSearch() }
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) focusRequester.requestFocus()
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (searchOpen) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = { Text("Search YouTube Music") },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                    )
-                    IconButton(onClick = onSearch) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search")
-                    }
-                    IconButton(onClick = { searchOpen = false }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close search")
-                    }
-                }
+                SearchBarRow(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = "Search YouTube Music",
+                    focusRequester = focusRequester,
+                    onSearch = onSearch,
+                    onClose = { closeSearch() },
+                )
             }
 
             if (loading) {
@@ -624,7 +625,18 @@ private fun LocalPage(
     onPlay: (List<LocalSong>, Int) -> Unit,
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = searchOpen) { searchOpen = false }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    fun closeSearch() {
+        focusManager.clearFocus()
+        searchOpen = false
+    }
+
+    BackHandler(enabled = searchOpen) { closeSearch() }
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) focusRequester.requestFocus()
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (localFolder == null) {
@@ -649,24 +661,13 @@ private fun LocalPage(
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (searchOpen) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = localQuery,
-                            onValueChange = onLocalQueryChange,
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            placeholder = { Text("Filter local music") },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        )
-                        IconButton(onClick = { searchOpen = false }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close search")
-                        }
-                    }
+                    SearchBarRow(
+                        value = localQuery,
+                        onValueChange = onLocalQueryChange,
+                        placeholder = "Filter local music",
+                        focusRequester = focusRequester,
+                        onClose = { closeSearch() },
+                    )
                 }
 
                 if (localLoading) {
@@ -740,6 +741,87 @@ private fun LocalPage(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SearchBarRow(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    focusRequester: FocusRequester,
+    onClose: () -> Unit,
+    onSearch: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .weight(1f)
+                .height(40.dp),
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRequester(focusRequester)
+                    .padding(horizontal = 14.dp),
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
+            )
+        }
+        if (onSearch != null) {
+            IconButton(
+                onClick = onSearch,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                Icons.Rounded.Close,
+                contentDescription = "Close search",
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
@@ -1141,25 +1223,30 @@ private fun PlayerControls(
 
         Spacer(Modifier.height(8.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            IconButton(onClick = onPrevious) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
-            }
-            IconButton(onClick = onToggle) {
-                Icon(
-                    if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    modifier = Modifier.size(40.dp),
-                )
-            }
-            IconButton(onClick = onNext) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                IconButton(onClick = onPrevious) {
+                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
+                }
+                IconButton(onClick = onToggle) {
+                    Icon(
+                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
+                }
             }
             if (downloadVideoId != null && onDownload != null) {
-                DownloadButtonFor(videoId = downloadVideoId, onClick = onDownload)
+                Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                    DownloadButtonFor(videoId = downloadVideoId, onClick = onDownload)
+                }
             }
         }
     }
