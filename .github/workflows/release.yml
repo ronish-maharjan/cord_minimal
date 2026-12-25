@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  issues: write
 
 jobs:
   release:
@@ -28,27 +27,23 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build release APK
+      - name: Create debug keystore for release signing
         shell: bash
         run: |
-          set -o pipefail
-          ./gradlew :app:assembleRelease 2>&1 | tee build.log
+          KEYSTORE_DIR="${ANDROID_USER_HOME:-$HOME/.android}"
+          mkdir -p "$KEYSTORE_DIR" "$HOME/.android"
+          for DIR in "$KEYSTORE_DIR" "$HOME/.android"; do
+            if [ ! -f "$DIR/debug.keystore" ]; then
+              keytool -genkeypair -v \
+                -keystore "$DIR/debug.keystore" \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          done
 
-      - name: Report build failure
-        if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let log = '';
-            try { log = fs.readFileSync('build.log', 'utf8'); } catch (e) {}
-            const body = log ? log.slice(-20000) : 'No build.log produced';
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `Release build failure ${context.runId}`,
-              body: '```\n' + body + '\n```',
-            });
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease
 
       - name: Name APK
         shell: bash
