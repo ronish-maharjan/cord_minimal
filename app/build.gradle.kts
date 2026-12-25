@@ -39,6 +39,21 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        // Signed with the debug key so the release APK can be installed
+        // directly. Replace with a private keystore when publishing to Play.
+        create("release") {
+            initWith(getByName("debug"))
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
+        }
+    }
+
     buildFeatures {
         compose = true
     }
