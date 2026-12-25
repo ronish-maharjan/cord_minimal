@@ -34,6 +34,8 @@ kotlin {
 }
 
 dependencies {
+    // Compile-only: only the optional Automix/karaoke analysis code references it.
+    compileOnly("com.microsoft.onnxruntime:onnxruntime:1.20.0")
     api("io.ktor:ktor-client-core:3.5.2")
     api("io.ktor:ktor-client-okhttp:3.5.2")
     api("io.ktor:ktor-client-websockets:3.5.2")

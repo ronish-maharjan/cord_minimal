@@ -20,7 +20,6 @@ import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.music.bitchord.data.Http
 import com.music.bitchord.data.innertube.StreamResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,11 +28,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import okhttp3.Request
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 
 class MinimalDownloadService : Service() {
 
@@ -89,36 +85,39 @@ class MinimalDownloadService : Service() {
     private suspend fun download(videoId: String, title: String, artist: String) {
         MinimalDownloads.update(videoId, MinimalDownloads.State.Downloading(null))
         try {
-            val url = withTimeout(60_000) { StreamResolver.resolve(videoId) }
-            val headers = StreamResolver.mediaHeadersFor(url)
-            val request = Request.Builder()
-                .url(url)
-                .apply { headers.forEach { (name, value) -> header(name, value) } }
-                .build()
+            val maxKbps = 320
+            // Exported files must be AAC-in-MP4: Android's Music collection
+            // rejects audio/webm before a row is even created.
+            val requireM4a = true
+            val stream = withTimeout(90_000) {
+                StreamResolver.resolveForDownload(videoId, maxKbps, requireM4a)
+            }
+            val extension = stream.downloadExtension
+            val mime = stream.downloadMimeType
+            val fileName = sanitizeFileName("$title - $artist") + ".$extension"
 
-            Http.client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("Download failed: HTTP ${response.code}")
-                }
-                val body = response.body ?: throw IOException("Empty response body")
-                val mime = response.header("Content-Type")
-                    ?.substringBefore(';')
-                    ?.takeIf { it.isNotBlank() }
-                    ?: "audio/mp4"
-                val extension = when {
-                    mime.contains("webm") -> "webm"
-                    mime.contains("mpeg") -> "mp3"
-                    mime.contains("mp4") || mime.contains("m4a") -> "m4a"
-                    else -> "m4a"
-                }
-                val fileName = sanitizeFileName("$title - $artist") + ".$extension"
-                val totalBytes = body.contentLength()
-
-                if (Build.VERSION.SDK_INT >= 29) {
-                    saveToMediaStore(videoId, title, artist, fileName, mime, body.byteStream(), totalBytes)
-                } else {
-                    saveToLegacyStorage(videoId, title, artist, fileName, mime, body.byteStream(), totalBytes)
-                }
+            if (Build.VERSION.SDK_INT >= 29) {
+                saveToMediaStore(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    fileName = fileName,
+                    mime = mime,
+                    stream = stream,
+                    maxKbps = maxKbps,
+                    requireM4a = requireM4a,
+                )
+            } else {
+                saveToLegacyStorage(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    fileName = fileName,
+                    mime = mime,
+                    stream = stream,
+                    maxKbps = maxKbps,
+                    requireM4a = requireM4a,
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -137,8 +136,9 @@ class MinimalDownloadService : Service() {
         artist: String,
         fileName: String,
         mime: String,
-        input: InputStream,
-        totalBytes: Long,
+        stream: StreamResolver.Stream,
+        maxKbps: Int,
+        requireM4a: Boolean,
     ) {
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
@@ -155,15 +155,24 @@ class MinimalDownloadService : Service() {
         ) ?: throw IOException("Could not create download file")
 
         try {
-            input.use { source ->
-                val output = contentResolver.openOutputStream(uri)
-                    ?: throw IOException("Could not open download file")
-                output.use { target ->
-                    copyWithProgress(source, target, totalBytes) { progress ->
+            contentResolver.openOutputStream(uri)?.use { target ->
+                var lastUpdate = 0L
+                ReliableDownloader.fetch(
+                    videoId = videoId,
+                    stream = stream,
+                    maxKbps = maxKbps,
+                    requireM4a = requireM4a,
+                    sink = target,
+                ) { written, total ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUpdate >= 300L || written == total) {
+                        lastUpdate = now
+                        val progress = if (total > 0L) written.toFloat() / total else null
                         updateProgress(videoId, title, artist, progress)
                     }
                 }
-            }
+            } ?: throw IOException("Could not open download file")
+
             val done = ContentValues().apply {
                 put(MediaStore.Audio.Media.IS_PENDING, 0)
             }
@@ -183,8 +192,9 @@ class MinimalDownloadService : Service() {
         artist: String,
         fileName: String,
         mime: String,
-        input: InputStream,
-        totalBytes: Long,
+        stream: StreamResolver.Stream,
+        maxKbps: Int,
+        requireM4a: Boolean,
     ) {
         val folder = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
@@ -194,9 +204,19 @@ class MinimalDownloadService : Service() {
             throw IOException("Could not create ${folder.absolutePath}")
         }
         val file = File(folder, fileName)
-        input.use { source ->
-            file.outputStream().use { target ->
-                copyWithProgress(source, target, totalBytes) { progress ->
+        file.outputStream().use { target ->
+            var lastUpdate = 0L
+            ReliableDownloader.fetch(
+                videoId = videoId,
+                stream = stream,
+                maxKbps = maxKbps,
+                requireM4a = requireM4a,
+                sink = target,
+            ) { written, total ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUpdate >= 300L || written == total) {
+                    lastUpdate = now
+                    val progress = if (total > 0L) written.toFloat() / total else null
                     updateProgress(videoId, title, artist, progress)
                 }
             }
@@ -204,29 +224,6 @@ class MinimalDownloadService : Service() {
         MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf(mime), null)
         MinimalDownloads.update(videoId, MinimalDownloads.State.Done(Uri.fromFile(file)))
         notifyProgress(title, artist, progress = 1f, done = true)
-    }
-
-    private fun copyWithProgress(
-        input: InputStream,
-        output: OutputStream,
-        totalBytes: Long,
-        onProgress: (Float?) -> Unit,
-    ) {
-        val buffer = ByteArray(64 * 1024)
-        var copied = 0L
-        var lastUpdate = 0L
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            output.write(buffer, 0, read)
-            copied += read
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastUpdate >= 300L) {
-                lastUpdate = now
-                onProgress(if (totalBytes > 0L) copied.toFloat() / totalBytes else null)
-            }
-        }
-        output.flush()
     }
 
     private fun updateProgress(videoId: String, title: String, artist: String, progress: Float?) {
