@@ -7,6 +7,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 data class LocalSong(
@@ -36,13 +37,18 @@ object LocalMusicRepository {
 
     suspend fun scanTree(context: Context, treeUri: Uri): List<LocalSong> =
         withContext(Dispatchers.IO) {
+            val coroutineCtx = coroutineContext
             val root = DocumentFile.fromTreeUri(context, treeUri)
                 ?: return@withContext emptyList()
             val songs = ArrayList<LocalSong>()
 
+            // SAF scopes DocumentFile.fromTreeUri to the chosen folder, so this
+            // only walks that folder and everything beneath it.
             fun visit(node: DocumentFile) {
+                coroutineCtx.ensureActive()
                 if (!node.isDirectory) return
                 node.listFiles().forEach { child ->
+                    coroutineCtx.ensureActive()
                     when {
                         child.isDirectory -> visit(child)
                         child.isFile && isAudio(child) -> songs.add(readSong(context, child))

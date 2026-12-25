@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
@@ -95,6 +97,7 @@ import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -235,15 +238,18 @@ private fun MinimalApp() {
         }
         localLoading = true
         localError = null
-        runCatching {
-            withContext(Dispatchers.IO) { LocalMusicRepository.scanTree(context, folder) }
-        }.onSuccess {
-            localSongs = it
-        }.onFailure {
+        try {
+            localSongs = withContext(Dispatchers.IO) {
+                LocalMusicRepository.scanTree(context, folder)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             localSongs = emptyList()
-            localError = it.message ?: "Could not scan local music folder"
+            localError = e.message ?: "Could not scan local music folder"
+        } finally {
+            localLoading = false
         }
-        localLoading = false
     }
 
     DisposableEffect(controller) {
@@ -313,6 +319,7 @@ private fun MinimalApp() {
                 }.distinctBy { it.videoId }
                 if (results.isEmpty()) error = "No songs found"
             }.onFailure {
+                if (it is CancellationException) throw it
                 error = it.message ?: "Search failed"
             }
             loading = false
@@ -527,75 +534,79 @@ private fun YouTubePage(
     onDownload: (Song) -> Unit,
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (searchOpen) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    placeholder = { Text("Search YouTube Music") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                )
-                IconButton(onClick = onSearch) {
-                    Icon(Icons.Rounded.Search, contentDescription = "Search")
-                }
-                IconButton(onClick = { searchOpen = false }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close search")
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    tonalElevation = 3.dp,
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (searchOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { searchOpen = true }) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text("Search YouTube Music") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                    )
+                    IconButton(onClick = onSearch) {
                         Icon(Icons.Rounded.Search, contentDescription = "Search")
+                    }
+                    IconButton(onClick = { searchOpen = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close search")
                     }
                 }
             }
-        }
 
-        if (loading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
+            if (loading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
 
-        error?.let {
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            itemsIndexed(results, key = { _, song -> song.videoId }) { index, song ->
-                TrackRow(
-                    title = song.title,
-                    artist = song.artist,
-                    artwork = song.thumbnailUrl,
-                    durationText = song.durationText,
-                    onClick = { onPlay(results, index) },
-                    trailing = {
-                        DownloadButtonFor(
-                            videoId = song.videoId,
-                            onClick = { onDownload(song) },
-                        )
-                    },
+            error?.let {
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 88.dp),
+            ) {
+                itemsIndexed(results, key = { _, song -> song.videoId }) { index, song ->
+                    TrackRow(
+                        title = song.title,
+                        artist = song.artist,
+                        artwork = song.thumbnailUrl,
+                        durationText = song.durationText,
+                        onClick = { onPlay(results, index) },
+                        trailing = {
+                            DownloadButtonFor(
+                                videoId = song.videoId,
+                                onClick = { onDownload(song) },
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        if (!searchOpen) {
+            Surface(
+                shape = CircleShape,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp),
+            ) {
+                IconButton(onClick = { searchOpen = true }) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Search")
+                }
             }
         }
     }
@@ -613,7 +624,9 @@ private fun LocalPage(
     onOpenSettings: () -> Unit,
     onPlay: (List<LocalSong>, Int) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
         if (localFolder == null) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -634,68 +647,96 @@ private fun LocalPage(
                 }
             }
         } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = localQuery,
-                    onValueChange = onLocalQueryChange,
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    placeholder = { Text("Filter local music") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                )
-                TextButton(onClick = onRescan) {
-                    Text("Rescan")
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (searchOpen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = localQuery,
+                            onValueChange = onLocalQueryChange,
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text("Filter local music") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        )
+                        IconButton(onClick = { searchOpen = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close search")
+                        }
+                    }
                 }
-            }
 
-            if (localLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
-            localError?.let {
-                Text(
-                    text = it,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-
-            val filtered = if (localQuery.isBlank()) {
-                localSongs
-            } else {
-                localSongs.filter {
-                    it.title.contains(localQuery, ignoreCase = true) ||
-                        it.artist.contains(localQuery, ignoreCase = true)
+                if (localLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-            }
 
-            if (filtered.isEmpty() && !localLoading && localError == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
+                localError?.let {
                     Text(
-                        "No local music found in this folder",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = it,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
-            } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    itemsIndexed(filtered, key = { _, song -> song.key }) { index, song ->
-                        TrackRow(
-                            title = song.title,
-                            artist = song.artist,
-                            artwork = null,
-                            durationText = if (song.durationMs > 0L) formatTime(song.durationMs) else null,
-                            onClick = { onPlay(filtered, index) },
+
+                val filtered = if (localQuery.isBlank()) {
+                    localSongs
+                } else {
+                    localSongs.filter {
+                        it.title.contains(localQuery, ignoreCase = true) ||
+                            it.artist.contains(localQuery, ignoreCase = true)
+                    }
+                }
+
+                if (filtered.isEmpty() && !localLoading && localError == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "No local music found in this folder",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 136.dp),
+                    ) {
+                        itemsIndexed(filtered, key = { _, song -> song.key }) { index, song ->
+                            TrackRow(
+                                title = song.title,
+                                artist = song.artist,
+                                artwork = null,
+                                durationText = if (song.durationMs > 0L) formatTime(song.durationMs) else null,
+                                onClick = { onPlay(filtered, index) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(shape = CircleShape, tonalElevation = 6.dp) {
+                    IconButton(onClick = onRescan) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan local music")
+                    }
+                }
+                if (!searchOpen) {
+                    Surface(shape = CircleShape, tonalElevation = 6.dp) {
+                        IconButton(onClick = { searchOpen = true }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search local music")
+                        }
                     }
                 }
             }
