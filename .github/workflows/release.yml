@@ -31,9 +31,8 @@ jobs:
       - name: Create debug keystore for release signing
         shell: bash
         run: |
-          KEYSTORE_DIR="${ANDROID_USER_HOME:-$HOME/.android}"
-          mkdir -p "$KEYSTORE_DIR" "$HOME/.android"
-          for DIR in "$KEYSTORE_DIR" "$HOME/.android"; do
+          for DIR in "$HOME/.android" "$HOME/.config/.android" "${ANDROID_USER_HOME:-$HOME/.android}" "${XDG_CONFIG_HOME:-$HOME/.config}/.android"; do
+            mkdir -p "$DIR"
             if [ ! -f "$DIR/debug.keystore" ]; then
               keytool -genkeypair -v \
                 -keystore "$DIR/debug.keystore" \
