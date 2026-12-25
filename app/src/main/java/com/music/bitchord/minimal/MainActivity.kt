@@ -187,6 +187,7 @@ private fun MinimalApp() {
                 )
             }
             MinimalSettings.setLocalMusicTree(context, uri)
+            localRescan = 0
             localFolder = uri
         }
     }
@@ -231,8 +232,8 @@ private fun MinimalApp() {
         }
     }
 
-    // Scan only when the folder changes or the user taps Rescan — switching
-    // tabs must not re-trigger the scan/loading bar.
+    // Never auto-scan on launch or tab switch. Show the last cached scan for
+    // the selected folder instantly; only the Rescan button rescans the tree.
     LaunchedEffect(localFolder, localRescan) {
         val folder = localFolder
         if (folder == null) {
@@ -241,16 +242,26 @@ private fun MinimalApp() {
             localLoading = false
             return@LaunchedEffect
         }
+        if (localRescan == 0) {
+            localError = null
+            localLoading = false
+            localSongs = withContext(Dispatchers.IO) {
+                LocalMusicRepository.loadCached(context, folder)
+            }
+            return@LaunchedEffect
+        }
         localLoading = true
         localError = null
         try {
-            localSongs = withContext(Dispatchers.IO) {
-                LocalMusicRepository.scanTree(context, folder)
+            val songs = withContext(Dispatchers.IO) {
+                LocalMusicRepository.scanTree(context, folder).also {
+                    LocalMusicRepository.saveCached(context, folder, it)
+                }
             }
+            localSongs = songs
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            localSongs = emptyList()
             localError = e.message ?: "Could not scan local music folder"
         } finally {
             localLoading = false
@@ -372,6 +383,7 @@ private fun MinimalApp() {
                     }
                 }
                 MinimalSettings.setLocalMusicTree(context, null)
+                localRescan = 0
                 localFolder = null
             },
             onChooseDownload = { downloadFolderLauncher.launch(downloadFolder) },
@@ -490,7 +502,7 @@ private fun MinimalApp() {
                         localError = localError,
                         localQuery = localQuery,
                         onLocalQueryChange = { localQuery = it },
-                        onRescan = { localRescan++ },
+                        onRescan = { if (!localLoading) localRescan++ },
                         onOpenSettings = { showSettings = true },
                         onPlay = { list, index -> play(list.map { it.toMediaItem() }, index) },
                     )
@@ -699,7 +711,7 @@ private fun LocalPage(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "No local music found in this folder",
+                            "No local music found. Tap Rescan to scan this folder.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
