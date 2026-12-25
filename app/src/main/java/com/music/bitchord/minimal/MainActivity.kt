@@ -227,8 +227,9 @@ private fun MinimalApp() {
         }
     }
 
-    LaunchedEffect(currentPage, localFolder, localRescan) {
-        if (currentPage != 1) return@LaunchedEffect
+    // Scan only when the folder changes or the user taps Rescan — switching
+    // tabs must not re-trigger the scan/loading bar.
+    LaunchedEffect(localFolder, localRescan) {
         val folder = localFolder
         if (folder == null) {
             localSongs = emptyList()
@@ -534,6 +535,7 @@ private fun YouTubePage(
     onDownload: (Song) -> Unit,
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = searchOpen) { searchOpen = false }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -597,17 +599,14 @@ private fun YouTubePage(
         }
 
         if (!searchOpen) {
-            Surface(
-                shape = CircleShape,
-                tonalElevation = 6.dp,
+            FloatingCircleButton(
+                icon = Icons.Rounded.Search,
+                contentDescription = "Search",
+                onClick = { searchOpen = true },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp),
-            ) {
-                IconButton(onClick = { searchOpen = true }) {
-                    Icon(Icons.Rounded.Search, contentDescription = "Search")
-                }
-            }
+                    .padding(end = 20.dp, bottom = 32.dp),
+            )
         }
     }
 }
@@ -625,6 +624,7 @@ private fun LocalPage(
     onPlay: (List<LocalSong>, Int) -> Unit,
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = searchOpen) { searchOpen = false }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (localFolder == null) {
@@ -711,7 +711,7 @@ private fun LocalPage(
                             TrackRow(
                                 title = song.title,
                                 artist = song.artist,
-                                artwork = null,
+                                artwork = song.artworkUri,
                                 durationText = if (song.durationMs > 0L) formatTime(song.durationMs) else null,
                                 onClick = { onPlay(filtered, index) },
                             )
@@ -723,23 +723,45 @@ private fun LocalPage(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp),
+                    .padding(end = 20.dp, bottom = 32.dp),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Surface(shape = CircleShape, tonalElevation = 6.dp) {
-                    IconButton(onClick = onRescan) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan local music")
-                    }
-                }
+                FloatingCircleButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "Rescan local music",
+                    onClick = onRescan,
+                )
                 if (!searchOpen) {
-                    Surface(shape = CircleShape, tonalElevation = 6.dp) {
-                        IconButton(onClick = { searchOpen = true }) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search local music")
-                        }
-                    }
+                    FloatingCircleButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "Search local music",
+                        onClick = { searchOpen = true },
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FloatingCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        tonalElevation = 6.dp,
+        modifier = modifier.size(64.dp),
+    ) {
+        IconButton(onClick = onClick) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(30.dp),
+            )
         }
     }
 }

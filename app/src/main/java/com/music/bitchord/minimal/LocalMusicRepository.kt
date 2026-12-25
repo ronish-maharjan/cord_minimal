@@ -9,12 +9,14 @@ import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class LocalSong(
     val uri: Uri,
     val title: String,
     val artist: String,
     val durationMs: Long,
+    val artworkUri: Uri? = null,
 ) {
     val key: String get() = uri.toString()
 
@@ -25,6 +27,7 @@ data class LocalSong(
             MediaMetadata.Builder()
                 .setTitle(title)
                 .setArtist(artist)
+                .setArtworkUri(artworkUri)
                 .build(),
         )
         .build()
@@ -85,11 +88,14 @@ object LocalMusicRepository {
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()
                 ?: 0L
+            val artworkUri = retriever.embeddedPicture
+                ?.let { saveArtwork(context, file.uri, it) }
             LocalSong(
                 uri = file.uri,
                 title = title,
                 artist = artist,
                 durationMs = duration,
+                artworkUri = artworkUri,
             )
         } catch (e: Exception) {
             LocalSong(
@@ -102,4 +108,14 @@ object LocalMusicRepository {
             runCatching { retriever.release() }
         }
     }
+
+    /** Caches the track's embedded cover as a file so Coil can load it. */
+    private fun saveArtwork(context: Context, uri: Uri, bytes: ByteArray): Uri? = runCatching {
+        val dir = File(context.cacheDir, "local_art").apply { mkdirs() }
+        val file = File(dir, "${uri.toString().hashCode().toUInt().toString(16)}.img")
+        if (!file.exists() || file.length() != bytes.size.toLong()) {
+            file.writeBytes(bytes)
+        }
+        Uri.fromFile(file)
+    }.getOrNull()
 }

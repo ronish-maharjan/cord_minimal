@@ -4,7 +4,12 @@ import android.app.Application
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import com.music.bitchord.data.DebugLog
+import com.music.bitchord.data.Http
 import com.music.bitchord.data.MonotonicClock
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.InnerTubeXResolver
@@ -15,6 +20,17 @@ class MinimalApplication : Application() {
         super.onCreate()
 
         MonotonicClock.nowMs = SystemClock::elapsedRealtime
+
+        // Register the OkHttp network fetcher explicitly so remote artwork
+        // loads reliably in every process/entry point.
+        SingletonImageLoader.setSafe { context ->
+            ImageLoader.Builder(context)
+                .components {
+                    add(OkHttpNetworkFetcherFactory(callFactory = { Http.client }))
+                }
+                .crossfade(true)
+                .build()
+        }
         Innertube.appLanguage = { Locale.getDefault().toLanguageTag() }
         DebugLog.sink = DebugLog.Sink { level, tag, message, error ->
             when (level) {
