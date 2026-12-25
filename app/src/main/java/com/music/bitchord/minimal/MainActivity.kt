@@ -57,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +76,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil3.compose.AsyncImage
@@ -156,8 +158,9 @@ private fun MinimalApp() {
 
     var isPlaying by remember { mutableStateOf(false) }
     var current by remember { mutableStateOf<MediaItem?>(null) }
-    var positionMs by remember { mutableStateOf(0L) }
-    var durationMs by remember { mutableStateOf(0L) }
+    var queue by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var queueIndex by remember { mutableStateOf(0) }
+    val progress = remember { PlaybackProgress() }
     var playerError by remember { mutableStateOf<String?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
@@ -221,7 +224,13 @@ private fun MinimalApp() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 current = mediaItem
+                queueIndex = c.currentMediaItemIndex.coerceAtLeast(0)
                 playerError = null
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                queue = snapshotQueue(c)
+                queueIndex = c.currentMediaItemIndex.coerceAtLeast(0)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -235,17 +244,21 @@ private fun MinimalApp() {
         c.addListener(listener)
         current = c.currentMediaItem
         isPlaying = c.isPlaying
+        queue = snapshotQueue(c)
+        queueIndex = c.currentMediaItemIndex.coerceAtLeast(0)
         onDispose { c.removeListener(listener) }
     }
 
+    // The ticker writes into [PlaybackProgress] rather than into a state read by
+    // this composable, so only the mini player / now-playing screen recompose.
     LaunchedEffect(controller, isPlaying) {
         while (true) {
             val c = controller
             if (c != null) {
-                positionMs = c.currentPosition.coerceAtLeast(0L)
-                durationMs = c.duration.takeIf { it > 0L } ?: 0L
+                progress.positionMs = c.currentPosition.coerceAtLeast(0L)
+                progress.durationMs = c.duration.takeIf { it > 0L } ?: 0L
             }
-            delay(500)
+            delay(if (isPlaying) 500L else 1000L)
         }
     }
 
@@ -289,23 +302,27 @@ private fun MinimalApp() {
 
     fun play(list: List<MediaItem>, index: Int) {
         val c = controller ?: return
+        queue = list
+        queueIndex = index
         c.setMediaItems(list, index, 0L)
         c.prepare()
         c.play()
     }
 
+    val currentYoutubeId = current
+        ?.takeIf { it.localConfiguration?.uri?.scheme == "bitchord" }
+        ?.mediaId
+
     if (showNowPlaying) {
         BackHandler { showNowPlaying = false }
-        val youtubeId = current
-            ?.takeIf { it.localConfiguration?.uri?.scheme == "bitchord" }
-            ?.mediaId
         NowPlayingScreen(
             item = current,
             isPlaying = isPlaying,
-            positionMs = positionMs,
-            durationMs = durationMs,
+            progress = progress,
+            queue = queue,
+            queueIndex = queueIndex,
             error = playerError ?: error,
-            downloadState = youtubeId?.let { downloads[it] },
+            downloadVideoId = currentYoutubeId,
             onBack = { showNowPlaying = false },
             onPrevious = { controller?.seekToPreviousMediaItem() },
             onToggle = {
@@ -316,7 +333,14 @@ private fun MinimalApp() {
             },
             onNext = { controller?.seekToNextMediaItem() },
             onSeek = { controller?.seekTo(it) },
-            onDownload = youtubeId?.let { id ->
+            onSelectQueue = { index ->
+                val c = controller
+                if (c != null) {
+                    c.seekTo(index, 0L)
+                    c.play()
+                }
+            },
+            onDownload = currentYoutubeId?.let { id ->
                 {
                     val metadata = current?.mediaMetadata
                     startDownload(
@@ -515,6 +539,8 @@ private fun MinimalApp() {
                 MiniPlayer(
                     item = item,
                     isPlaying = isPlaying,
+                    progress = progress,
+                    downloadVideoId = currentYoutubeId,
                     onOpen = { showNowPlaying = true },
                     onToggle = {
                         val c = controller
@@ -523,6 +549,16 @@ private fun MinimalApp() {
                         }
                     },
                     onNext = { controller?.seekToNextMediaItem() },
+                    onDownload = currentYoutubeId?.let { id ->
+                        {
+                            val metadata = item.mediaMetadata
+                            startDownload(
+                                id,
+                                metadata.title?.toString().orEmpty(),
+                                metadata.artist?.toString().orEmpty(),
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -628,10 +664,15 @@ private fun DownloadButton(
 private fun MiniPlayer(
     item: MediaItem,
     isPlaying: Boolean,
+    progress: PlaybackProgress,
+    downloadVideoId: String?,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    onDownload: (() -> Unit)?,
 ) {
+    val downloads by MinimalDownloads.states.collectAsState()
+    val downloadState = downloadVideoId?.let { downloads[it] }
     Surface(tonalElevation = 3.dp) {
         Row(
             modifier = Modifier
@@ -664,6 +705,14 @@ private fun MiniPlayer(
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                Text(
+                    text = "${formatTime(progress.positionMs)} / ${formatTime(progress.durationMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (onDownload != null) {
+                DownloadButton(state = downloadState, onClick = onDownload)
             }
             IconButton(onClick = onToggle) {
                 Icon(
@@ -682,18 +731,24 @@ private fun MiniPlayer(
 private fun NowPlayingScreen(
     item: MediaItem?,
     isPlaying: Boolean,
-    positionMs: Long,
-    durationMs: Long,
+    progress: PlaybackProgress,
+    queue: List<MediaItem>,
+    queueIndex: Int,
     error: String?,
-    downloadState: MinimalDownloads.State?,
+    downloadVideoId: String?,
     onBack: () -> Unit,
     onPrevious: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
+    onSelectQueue: (Int) -> Unit,
     onDownload: (() -> Unit)?,
 ) {
     var dragValue by remember(item?.mediaId) { mutableStateOf<Float?>(null) }
+    val downloads by MinimalDownloads.states.collectAsState()
+    val downloadState = downloadVideoId?.let { downloads[it] }
+    val positionMs = progress.positionMs
+    val durationMs = progress.durationMs
 
     Column(
         modifier = Modifier
@@ -719,18 +774,18 @@ private fun NowPlayingScreen(
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
 
         AsyncImage(
             model = item?.mediaMetadata?.artworkUri,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(280.dp)
+                .size(200.dp)
                 .clip(RoundedCornerShape(16.dp)),
         )
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
 
         Text(
             text = item?.mediaMetadata?.title?.toString().orEmpty(),
@@ -746,7 +801,7 @@ private fun NowPlayingScreen(
             overflow = TextOverflow.Ellipsis,
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
         val max = durationMs.coerceAtLeast(1L).toFloat()
         val shown = dragValue ?: positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L)).toFloat()
@@ -768,7 +823,7 @@ private fun NowPlayingScreen(
             Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall)
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -790,15 +845,66 @@ private fun NowPlayingScreen(
         }
 
         error?.let {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = it,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+
+        if (queue.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Up next",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${queueIndex + 1} / ${queue.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                itemsIndexed(queue, key = { index, queued -> "${queued.mediaId}:$index" }) { index, queued ->
+                    TrackRow(
+                        title = queued.mediaMetadata.title?.toString().orEmpty(),
+                        artist = queued.mediaMetadata.artist?.toString().orEmpty(),
+                        artwork = queued.mediaMetadata.artworkUri,
+                        durationText = null,
+                        onClick = { onSelectQueue(index) },
+                        trailing = {
+                            if (index == queueIndex) {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = "Now playing",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }
+
+private class PlaybackProgress {
+    var positionMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
+}
+
+private fun snapshotQueue(controller: MediaController): List<MediaItem> =
+    (0 until controller.mediaItemCount).mapNotNull { controller.getMediaItemAt(it) }
 
 private fun Song.toMediaItem(): MediaItem = MediaItem.Builder()
     .setMediaId(videoId)
